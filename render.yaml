@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: savegarage-gta6-personal
+    runtime: python
+    plan: free
+    numInstances: 1
+    buildCommand: pip install -r requirements.txt
+    startCommand: python engine/main.py
+    healthCheckPath: /healthz
+    envVars:
+      - key: SAVEGARAGE_HOSTED
+        value: "1"
+      - key: SAVEGARAGE_USER
+        value: savegarage
+      - key: SAVEGARAGE_PASSWORD
+        sync: false
+      - key: PYTHONUNBUFFERED
+        value: "1"

@@ -1,0 +1,24 @@
+# runtime data: saves, backups and pairing files never belong in git
+data/
+build_out/
+dist/
+__pycache__/
+*.pyc
+*.spec
+.venv/
+.env
+.env.*
+.pytest_cache/
+.coverage
+htmlcov/
+.DS_Store
+# research notes, scratch work and save data never belong in this repo
+research*/
+dev_scratch/
+backups/
+screenshots/
+# the build marker scripts/package_release.sh writes into each package: a checkout never has one
+/build.json
+relay.token
+# local checkouts or downloads of the external hash database
+gta6-hash-database*/

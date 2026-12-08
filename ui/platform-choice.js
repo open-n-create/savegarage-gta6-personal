@@ -1,0 +1,57 @@
+// Save Garage - platform choice for the experimental Xbox cloud transfer (pull request #120 by LotteWS). GNU GPL v3; see LICENSE.
+// Shown only where the Xbox transfer can work, only on the Connect step, and only until a platform is chosen.
+(function (window, document) {
+  'use strict';
+  const KEY = 'save-garage-platform';
+  const stored = () => { try { return window.localStorage.getItem(KEY); } catch { return null; } };
+  let platform = ['xbox', 'playstation'].includes(stored()) ? stored() : null;
+  let supported = false;
+  let hosted = false;
+  let refresh = () => {};
+
+  function platformChoiceHTML() {
+    return `<div class="sgpm" data-sgpm-screen="platform">
+      <section class="title-card st3-head"><span class="step-chips"><span class="chip"><span class="st3-here">You are here:</span> <span>Step 1</span></span></span><h1>Choose your console</h1>
+        <p>${hosted ? 'This personal hosted spinoff edits your own GTA VI Xbox cloud save from a phone or tablet.' : 'Save Garage edits GTA VI story saves from a PS5. On Windows it can also try an Xbox Series console, through your Xbox cloud saves.'}</p></section>
+      <div class="sgpm-platforms" role="group" aria-label="Choose your console">
+        <button class="sgpm-choice" type="button" data-sgpm-choice="playstation">
+          <svg class="icon" aria-hidden="true"><use href="#i-console"/></svg>
+          <span class="sgpm-name">PS5</span>
+          <span class="sgpm-note">Pair with your PS5 over your home network.</span>
+        </button>
+        <button class="sgpm-choice" type="button" data-sgpm-choice="xbox">
+          <svg class="icon" aria-hidden="true"><use href="#i-pc"/></svg>
+          <span class="sgpm-name">Xbox Series X|S</span>
+          <span class="risk caution"><svg class="icon" aria-hidden="true"><use href="#i-sign-caution"/></svg>${hosted ? 'Experimental, hosted, unofficial Xbox endpoints' : 'Experimental, tested by players, Windows only'}</span>
+          <span class="sgpm-note">${hosted ? 'Sign in with a Microsoft device code and use your Xbox cloud saves.' : 'Through the Xbox app on this PC and your Xbox cloud saves.'}</span>
+        </button>
+      </div>
+    </div>`;
+  }
+
+  function selectPlatform(value) {
+    if (![null, 'xbox', 'playstation'].includes(value)) throw new TypeError('Unknown platform');
+    platform = value;
+    try { value ? window.localStorage.setItem(KEY, value) : window.localStorage.removeItem(KEY); } catch { /* private window */ }
+    document.dispatchEvent(new CustomEvent('sgpm:platform-selected', {detail: {platform: value}}));
+    refresh();
+  }
+
+  document.addEventListener('click', event => {
+    const button = event.target.closest?.('[data-sgpm-choice]');
+    if (!button || button.disabled) return;
+    event.preventDefault();
+    selectPlatform(button.dataset.sgpmChoice === 'reset' ? null : button.dataset.sgpmChoice);
+  });
+
+  window.SGPlatformChoice = Object.freeze({
+    getPlatform: () => !supported ? 'playstation' : platform,
+    needsChoice: () => supported && !platform,
+    isSupported: () => supported,
+    setSupported: value => { supported = value === true; },
+    setHosted: value => { hosted = value === true; },
+    setRefresh: fn => { if (typeof fn !== 'function') throw new TypeError('refresh must be a function'); refresh = fn; },
+    selectPlatform,
+    platformChoiceHTML,
+  });
+})(window, document);
