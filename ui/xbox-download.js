@@ -121,6 +121,8 @@
   }
   function sendPage() {
     const c=cloud(), t=c.transfer, job=state.job||{};
+    const runnerUrl=typeof t?.runUrl==='string'&&/^https:\/\/github\.com\/open-n-create\/savegarage-gta6-personal\/actions\/(?:runs\/[0-9]+|workflows\/xbox-runner-preflight\.yml)$/.test(t.runUrl)?t.runUrl:'';
+    const runnerPane=c.hosted?`<div class="panel"><h2>Windows runner preflight</h2><p>This only checks the GitHub Windows runner. It sends no Xbox token or save file and makes no Xbox storage request.</p><div class="row">${button('runner','Run no-save preflight',busy())}${runnerUrl?`<a class="btn quiet" href="${esc(runnerUrl)}" target="_blank" rel="noopener noreferrer">Open GitHub run</a>`:''}</div></div>`:'';
     const sending = busy() && (requestPending || /^xbox-(upload|restore)$/.test(job.kind||''));
     const status = sending ? `<p class="sgxb-status">${ic('spinner')}Sending to Xbox…</p>`
       : t?.status==='verified' ? `<p class="sgxb-status sgxb-status--done">${ic('check-circle')}${t.restore?'Restored and checked: the cloud has your saves from before the send.':'Sent and checked: the cloud has your edited saves. Start GTA VI on the Xbox to load them.'}</p>`
@@ -134,7 +136,7 @@
       ${uploadNotice()}
       <div class="panel sgxb-send">${status}${hint}
         <div class="row">${t?.status==='verified'&&!t.restore&&!c.pending?'':button('upload','Send to Xbox',busy()||!!why)}${c.canRestore?button('restore','Restore backup',busy()):''}<button type="button" class="btn quiet" data-xbox-go="platform">Choose your console</button></div>
-      </div>`;
+      </div>${runnerPane}`;
   }
   function pageBody() {
     const c=cloud(), disabled=busy();
@@ -199,6 +201,13 @@
     if(action==='next'){if(understood)go('signin');return;}
     if(['upload','send-edits'].includes(action)){await send(false);return;}
     if(action==='restore'){await send(true);return;}
+    if(action==='runner'){
+      requestPending=true;message='';failure=null;bridge.refresh();
+      try{const out=await bridge.request('/api/xbox-cloud/runner',{});if(out.job)await waitJob(out.job);message='The no-save Windows runner preflight was dispatched. Open GitHub run to check its result.';}
+      catch(e){message=errors[e.code]||e.message||errors.xbox_cloud_failed;failure=fail(e);}
+      finally{requestPending=false;bridge.refresh();}
+      return;
+    }
     requestPending=true;message='';failure=null;bridge.refresh();
     try {
       if(action==='keys'){await bridge.request('/api/xbox/keys',{fetch:true});return;}
