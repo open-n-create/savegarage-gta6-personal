@@ -1,0 +1,107 @@
+name: Windows Gaming Services package install probe
+
+on:
+  push:
+    branches:
+      - task/gaming-services-install-probe
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install-probe:
+    name: Try official Gaming Services package install
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - name: Install from Microsoft Store and inspect the result
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $productId = '9MWPM2CQNLHN'
+          $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
+          $searchExit = $null
+          $installExit = 9009
+          $searchOutput = @()
+          $installOutput = @()
+
+          if ($null -ne $winget) {
+            $searchOutput = @(& $winget.Source search --id $productId --source msstore --exact --accept-source-agreements 2>&1)
+            $searchExit = $LASTEXITCODE
+            if ($searchExit -eq 0) {
+              $installOutput = @(& $winget.Source install --id $productId --source msstore --exact --accept-source-agreements --accept-package-agreements --disable-interactivity --silent 2>&1)
+              $installExit = $LASTEXITCODE
+            }
+          }
+
+          Start-Sleep -Seconds 5
+          $packages = @()
+          $packageQueryError = $null
+          try {
+            $packages = @(Get-AppxPackage -Name 'Microsoft.GamingServices' -ErrorAction Stop |
+              Select-Object Name, Version, PackageFamilyName, InstallLocation)
+          } catch {
+            $packageQueryError = $_.Exception.GetType().Name
+          }
+          $services = @(Get-Service -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '(?i)gamingservices|xbox' } |
+            Sort-Object Name |
+            Select-Object Name, Status, StartType)
+          $brokerAvailable = $false
+          $brokerProbeError = $null
+          try {
+            Add-Type -AssemblyName System.Runtime.WindowsRuntime -ErrorAction Stop
+            $type = [Type]::GetType('Microsoft.GamePlatform.Services.Identity.XboxAuthManager, Microsoft.GamePlatform.Services, ContentType=WindowsRuntime', $false)
+            $brokerAvailable = $null -ne $type
+          } catch {
+            $brokerProbeError = $_.Exception.GetType().Name
+          }
+
+          $report = [ordered]@{
+            osCaption = (Get-CimInstance Win32_OperatingSystem).Caption
+            wingetAvailable = $null -ne $winget
+            storeSearchExitCode = $searchExit
+            installExitCode = $installExit
+            gamingServicesPackageVisible = $packages.Count -gt 0
+            gamingServicesPackages = $packages
+            matchingServices = $services
+            xboxAuthManagerTypeAvailable = $brokerAvailable
+            appxQueryError = $packageQueryError
+            brokerProbeError = $brokerProbeError
+            xboxCredentialsTransferred = $false
+            saveTransferred = $false
+            xboxStorageCalled = $false
+          }
+          $json = $report | ConvertTo-Json -Depth 6 -Compress
+          Write-Output $json
+          if ($searchOutput.Count -gt 0) { $searchOutput | Select-Object -Last 12 | Write-Output }
+          if ($installOutput.Count -gt 0) { $installOutput | Select-Object -Last 20 | Write-Output }
+
+          @(
+            '## Windows Gaming Services install probe',
+            '',
+            "- OS: $($report.osCaption)",
+            "- WinGet available: $($report.wingetAvailable)",
+            "- Microsoft Store package search exit code: $searchExit",
+            "- Install command exit code: $installExit",
+            "- Gaming Services package visible after attempt: $($packages.Count -gt 0)",
+            "- Matching Xbox/Gaming Services services visible: $($services.Count)",
+            "- XboxAuthManager type available: $brokerAvailable",
+            '- Xbox credentials transferred: no',
+            '- Save transferred: no',
+            '- Xbox storage endpoint called: no'
+          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+          if ($null -eq $winget) {
+            Write-Error 'WinGet is unavailable on this Windows runner image.'
+            exit 1
+          }
+          if ($searchExit -ne 0) {
+            Write-Error "Microsoft Store search failed with exit code $searchExit."
+            exit 1
+          }
+          if ($installExit -ne 0) {
+            Write-Error "Gaming Services installation failed with exit code $installExit."
+            exit 1
+          }
