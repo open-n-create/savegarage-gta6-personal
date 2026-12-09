@@ -9,7 +9,7 @@ import httpx
 from .common import ToolError
 
 REPOSITORY = "open-n-create/savegarage-gta6-personal"
-REF = "task/github-runner-preflight"
+REF = "main"
 WORKFLOW = "xbox-runner-preflight.yml"
 WORKFLOW_URL = f"https://github.com/{REPOSITORY}/actions/workflows/{WORKFLOW}"
 DISPATCH_URL = f"https://api.github.com/repos/{REPOSITORY}/actions/workflows/{WORKFLOW}/dispatches"
