@@ -1,0 +1,71 @@
+name: Windows Xbox runner preflight
+
+on:
+  push:
+    branches:
+      - task/github-runner-preflight
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect-runner:
+    name: Inspect runner without Xbox login or storage access
+    runs-on: windows-2025
+    timeout-minutes: 2
+    steps:
+      - name: Inspect OS, Xbox packages, services, and broker assembly
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $os = Get-CimInstance Win32_OperatingSystem
+          $packages = @()
+          $packageError = $null
+          try {
+            $packages = @(Get-AppxPackage -AllUsers -ErrorAction Stop |
+              Where-Object { $_.Name -match '(?i)xbox|gamingservices' } |
+              Sort-Object Name |
+              Select-Object Name, Version, PackageFamilyName, InstallLocation)
+          } catch {
+            $packageError = $_.Exception.GetType().Name
+          }
+          $services = @(Get-Service -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '(?i)xbox|gamingservices' } |
+            Sort-Object Name |
+            Select-Object Name, Status, StartType)
+          $assemblyLoaded = $false
+          $assemblyError = $null
+          try {
+            Add-Type -AssemblyName System.Runtime.WindowsRuntime -ErrorAction Stop
+            $type = [Type]::GetType('Microsoft.GamePlatform.Services.Identity.XboxAuthManager, Microsoft.GamePlatform.Services, ContentType=WindowsRuntime', $false)
+            $assemblyLoaded = $null -ne $type
+          } catch {
+            $assemblyError = $_.Exception.GetType().Name
+          }
+          $report = [ordered]@{
+            osCaption = $os.Caption
+            osVersion = $os.Version
+            osBuild = $os.BuildNumber
+            appxPackages = $packages
+            appxQueryError = $packageError
+            matchingServices = $services
+            xboxAuthManagerTypeAvailable = $assemblyLoaded
+            brokerAssemblyError = $assemblyError
+            saveOrCredentialTransferred = $false
+            xboxStorageCalled = $false
+          }
+          $json = $report | ConvertTo-Json -Depth 6 -Compress
+          Write-Output $json
+          @(
+            '## Windows Xbox runner preflight',
+            '',
+            "- OS: $($os.Caption) ($($os.Version), build $($os.BuildNumber))",
+            "- Matching Xbox/Gaming Services AppX packages: $($packages.Count)",
+            "- Matching Windows services: $($services.Count)",
+            "- XboxAuthManager type available: $assemblyLoaded",
+            '- Save or Xbox credential transferred: no',
+            '- Xbox storage endpoint called: no'
+          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          if ($packageError) { Write-Output "AppX query error type: $packageError" }
+          if ($assemblyError) { Write-Output "Broker assembly probe error type: $assemblyError" }

@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import uuid
 
-from . import backup, discovery, errors, uploads, workspaces
+from . import backup, discovery, errors, runner_bridge, uploads, workspaces
 from .common import GTA6_TITLE_ID, ToolError, read_json, require_gta6, safe_file, sha
 
 
@@ -638,6 +638,8 @@ class Controller:
             raise self.app.Fail('xbox_windows_required')
         if hosted and action in ('app', 'folder', 'backup'):
             raise self.app.Fail('not_supported')
+        if action == 'runner' and not hosted:
+            raise self.app.Fail('not_supported')
         if action == 'app':
             os.startfile(r'shell:AppsFolder\Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App')
             return {'opened': True}
@@ -651,6 +653,7 @@ class Controller:
                       'confirm': lambda: self.confirm(str(body.get('titleId', ''))),
                       'download': self.download, 'editor': lambda: self.open_editor(body.get('fetchKeys') is True),
                       'upload': self.upload, 'restore': lambda: self.upload(True), 'backup': self.choose_backup,
+                      'runner': self.runner_preflight,
                       'signout': self.sign_out_and_clear,
                       'prepared': lambda: self.import_prepared(str(body.get('container') or ''), bytes(body.get('data') or b'')),
                       'place': lambda: self.place(str(body.get('upload') or ''), body.get('save'), str(body.get('container') or '')),
@@ -674,3 +677,10 @@ class Controller:
             except self.app.xboxsave.XboxSaveError as e:
                 raise self.app.Fail(e.code, e.detail) from None
         return {'job': self.app.start_job('xbox-' + action, run)}
+
+    def runner_preflight(self):
+        """Start the stock Windows runner inspection; this carries no Xbox identity or save data."""
+        if not getattr(self.app, 'HOSTED_MODE', False):
+            raise ToolError('GitHub runner preflight is available only on the hosted service')
+        result = runner_bridge.dispatch_preflight()
+        self.transfer = {'id': uuid.uuid4().hex, 'kind': 'runner-preflight', **result}
