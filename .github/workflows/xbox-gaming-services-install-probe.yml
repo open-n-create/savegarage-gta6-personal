@@ -1,0 +1,122 @@
+name: Windows Xbox broker package install probe
+
+on:
+  push:
+    branches:
+      - task/gaming-services-install-probe
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install-probe:
+    name: Try official Xbox package installs without sign-in
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - name: Install Microsoft Store packages and inspect broker availability
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
+          $products = @(
+            [pscustomobject]@{ Name = 'Gaming Services'; Id = '9MWPM2CQNLHN'; PackageName = 'Microsoft.GamingServices' },
+            [pscustomobject]@{ Name = 'Xbox app'; Id = '9MV0B5HZVK9Z'; PackageName = 'Microsoft.GamingApp' },
+            [pscustomobject]@{ Name = 'Xbox Identity Provider'; Id = '9WZDNCRD1HKW'; PackageName = 'Microsoft.XboxIdentityProvider' }
+          )
+          $results = @()
+
+          if ($null -ne $winget) {
+            foreach ($product in $products) {
+              $searchOutput = @(& $winget.Source search --id $product.Id --source msstore --exact --accept-source-agreements 2>&1)
+              $searchExit = $LASTEXITCODE
+              $installExit = $null
+              $installOutput = @()
+              if ($searchExit -eq 0) {
+                $installOutput = @(& $winget.Source install --id $product.Id --source msstore --exact --accept-source-agreements --accept-package-agreements --disable-interactivity --silent 2>&1)
+                $installExit = $LASTEXITCODE
+              }
+              $results += [pscustomobject]@{
+                name = $product.Name
+                storeId = $product.Id
+                packageName = $product.PackageName
+                searchExitCode = $searchExit
+                installExitCode = $installExit
+              }
+              Write-Output "$($product.Name): Store search exit=$searchExit; install exit=$installExit"
+              if ($searchOutput.Count -gt 0) { $searchOutput | Select-Object -Last 5 | Write-Output }
+              if ($installOutput.Count -gt 0) { $installOutput | Select-Object -Last 8 | Write-Output }
+            }
+          }
+
+          Start-Sleep -Seconds 5
+          $packages = @(Get-AppxPackage -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '(?i)GamingServices|GamingApp|XboxIdentityProvider|Xbox' } |
+            Sort-Object Name |
+            Select-Object Name, Version, PackageFamilyName, InstallLocation)
+          $services = @(Get-Service -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '(?i)gamingservices|xbox' } |
+            Sort-Object Name |
+            Select-Object Name, Status, StartType)
+          $platformFiles = @()
+          foreach ($package in $packages) {
+            if ($package.InstallLocation -and (Test-Path -LiteralPath $package.InstallLocation)) {
+              $platformFiles += @(Get-ChildItem -LiteralPath $package.InstallLocation -Filter '*GamePlatform*' -File -Recurse -ErrorAction SilentlyContinue |
+                Select-Object -ExpandProperty FullName)
+            }
+          }
+          $brokerAvailable = $false
+          $brokerProbeError = $null
+          try {
+            Add-Type -AssemblyName System.Runtime.WindowsRuntime -ErrorAction Stop
+            $type = [Type]::GetType('Microsoft.GamePlatform.Services.Identity.XboxAuthManager, Microsoft.GamePlatform.Services, ContentType=WindowsRuntime', $false)
+            $brokerAvailable = $null -ne $type
+          } catch {
+            $brokerProbeError = $_.Exception.GetType().Name
+          }
+
+          $report = [ordered]@{
+            osCaption = (Get-CimInstance Win32_OperatingSystem).Caption
+            wingetAvailable = $null -ne $winget
+            storeInstallResults = $results
+            appxPackages = $packages
+            matchingServices = $services
+            gamePlatformFiles = @($platformFiles | Select-Object -Unique | Select-Object -First 20)
+            xboxAuthManagerTypeAvailable = $brokerAvailable
+            brokerProbeError = $brokerProbeError
+            xboxAppLaunched = $false
+            xboxCredentialsTransferred = $false
+            saveTransferred = $false
+            xboxStorageCalled = $false
+          }
+          Write-Output ($report | ConvertTo-Json -Depth 6 -Compress)
+
+          $summary = @(
+            '## Windows Xbox broker package probe',
+            '',
+            "- OS: $($report.osCaption)",
+            "- WinGet available: $($report.wingetAvailable)"
+          )
+          foreach ($result in $results) {
+            $summary += "- $($result.name): search exit $($result.searchExitCode); install exit $($result.installExitCode)"
+          }
+          $summary += "- Matching AppX packages visible: $($packages.Count)"
+          $summary += "- Matching Xbox/Gaming Services services visible: $($services.Count)"
+          $summary += "- GamePlatform-related files found in package locations: $($report.gamePlatformFiles.Count)"
+          $summary += "- XboxAuthManager type available: $brokerAvailable"
+          $summary += '- Xbox app launched: no'
+          $summary += '- Xbox credentials transferred: no'
+          $summary += '- Save transferred: no'
+          $summary += '- Xbox storage endpoint called: no'
+          $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+          if ($null -eq $winget) {
+            Write-Error 'WinGet is unavailable on this Windows runner image.'
+            exit 1
+          }
+          $failures = @($results | Where-Object { $_.searchExitCode -ne 0 -or $_.installExitCode -ne 0 })
+          if ($failures.Count -gt 0) {
+            Write-Error "$($failures.Count) Microsoft Store package install attempt(s) failed. See the report above."
+            exit 1
+          }
