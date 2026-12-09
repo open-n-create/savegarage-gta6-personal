@@ -1,4 +1,4 @@
-name: Windows Gaming Services package install probe
+name: Windows Xbox broker package install probe
 
 on:
   push:
@@ -11,43 +11,61 @@ permissions:
 
 jobs:
   install-probe:
-    name: Try official Gaming Services package install
+    name: Try official Xbox package installs without sign-in
     runs-on: windows-2025
-    timeout-minutes: 8
+    timeout-minutes: 10
     steps:
-      - name: Install from Microsoft Store and inspect the result
+      - name: Install Microsoft Store packages and inspect broker availability
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-          $productId = '9MWPM2CQNLHN'
           $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
-          $searchExit = $null
-          $installExit = 9009
-          $searchOutput = @()
-          $installOutput = @()
+          $products = @(
+            [pscustomobject]@{ Name = 'Gaming Services'; Id = '9MWPM2CQNLHN'; PackageName = 'Microsoft.GamingServices' },
+            [pscustomobject]@{ Name = 'Xbox app'; Id = '9MV0B5HZVK9Z'; PackageName = 'Microsoft.GamingApp' },
+            [pscustomobject]@{ Name = 'Xbox Identity Provider'; Id = '9WZDNCRD1HKW'; PackageName = 'Microsoft.XboxIdentityProvider' }
+          )
+          $results = @()
 
           if ($null -ne $winget) {
-            $searchOutput = @(& $winget.Source search --id $productId --source msstore --exact --accept-source-agreements 2>&1)
-            $searchExit = $LASTEXITCODE
-            if ($searchExit -eq 0) {
-              $installOutput = @(& $winget.Source install --id $productId --source msstore --exact --accept-source-agreements --accept-package-agreements --disable-interactivity --silent 2>&1)
-              $installExit = $LASTEXITCODE
+            foreach ($product in $products) {
+              $searchOutput = @(& $winget.Source search --id $product.Id --source msstore --exact --accept-source-agreements 2>&1)
+              $searchExit = $LASTEXITCODE
+              $installExit = $null
+              $installOutput = @()
+              if ($searchExit -eq 0) {
+                $installOutput = @(& $winget.Source install --id $product.Id --source msstore --exact --accept-source-agreements --accept-package-agreements --disable-interactivity --silent 2>&1)
+                $installExit = $LASTEXITCODE
+              }
+              $results += [pscustomobject]@{
+                name = $product.Name
+                storeId = $product.Id
+                packageName = $product.PackageName
+                searchExitCode = $searchExit
+                installExitCode = $installExit
+              }
+              Write-Output "$($product.Name): Store search exit=$searchExit; install exit=$installExit"
+              if ($searchOutput.Count -gt 0) { $searchOutput | Select-Object -Last 5 | Write-Output }
+              if ($installOutput.Count -gt 0) { $installOutput | Select-Object -Last 8 | Write-Output }
             }
           }
 
           Start-Sleep -Seconds 5
-          $packages = @()
-          $packageQueryError = $null
-          try {
-            $packages = @(Get-AppxPackage -Name 'Microsoft.GamingServices' -ErrorAction Stop |
-              Select-Object Name, Version, PackageFamilyName, InstallLocation)
-          } catch {
-            $packageQueryError = $_.Exception.GetType().Name
-          }
+          $packages = @(Get-AppxPackage -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '(?i)GamingServices|GamingApp|XboxIdentityProvider|Xbox' } |
+            Sort-Object Name |
+            Select-Object Name, Version, PackageFamilyName, InstallLocation)
           $services = @(Get-Service -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -match '(?i)gamingservices|xbox' } |
             Sort-Object Name |
             Select-Object Name, Status, StartType)
+          $platformFiles = @()
+          foreach ($package in $packages) {
+            if ($package.InstallLocation -and (Test-Path -LiteralPath $package.InstallLocation)) {
+              $platformFiles += @(Get-ChildItem -LiteralPath $package.InstallLocation -Filter '*GamePlatform*' -File -Recurse -ErrorAction SilentlyContinue |
+                Select-Object -ExpandProperty FullName)
+            }
+          }
           $brokerAvailable = $false
           $brokerProbeError = $null
           try {
@@ -61,47 +79,44 @@ jobs:
           $report = [ordered]@{
             osCaption = (Get-CimInstance Win32_OperatingSystem).Caption
             wingetAvailable = $null -ne $winget
-            storeSearchExitCode = $searchExit
-            installExitCode = $installExit
-            gamingServicesPackageVisible = $packages.Count -gt 0
-            gamingServicesPackages = $packages
+            storeInstallResults = $results
+            appxPackages = $packages
             matchingServices = $services
+            gamePlatformFiles = @($platformFiles | Select-Object -Unique | Select-Object -First 20)
             xboxAuthManagerTypeAvailable = $brokerAvailable
-            appxQueryError = $packageQueryError
             brokerProbeError = $brokerProbeError
+            xboxAppLaunched = $false
             xboxCredentialsTransferred = $false
             saveTransferred = $false
             xboxStorageCalled = $false
           }
-          $json = $report | ConvertTo-Json -Depth 6 -Compress
-          Write-Output $json
-          if ($searchOutput.Count -gt 0) { $searchOutput | Select-Object -Last 12 | Write-Output }
-          if ($installOutput.Count -gt 0) { $installOutput | Select-Object -Last 20 | Write-Output }
+          Write-Output ($report | ConvertTo-Json -Depth 6 -Compress)
 
-          @(
-            '## Windows Gaming Services install probe',
+          $summary = @(
+            '## Windows Xbox broker package probe',
             '',
             "- OS: $($report.osCaption)",
-            "- WinGet available: $($report.wingetAvailable)",
-            "- Microsoft Store package search exit code: $searchExit",
-            "- Install command exit code: $installExit",
-            "- Gaming Services package visible after attempt: $($packages.Count -gt 0)",
-            "- Matching Xbox/Gaming Services services visible: $($services.Count)",
-            "- XboxAuthManager type available: $brokerAvailable",
-            '- Xbox credentials transferred: no',
-            '- Save transferred: no',
-            '- Xbox storage endpoint called: no'
-          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            "- WinGet available: $($report.wingetAvailable)"
+          )
+          foreach ($result in $results) {
+            $summary += "- $($result.name): search exit $($result.searchExitCode); install exit $($result.installExitCode)"
+          }
+          $summary += "- Matching AppX packages visible: $($packages.Count)"
+          $summary += "- Matching Xbox/Gaming Services services visible: $($services.Count)"
+          $summary += "- GamePlatform-related files found in package locations: $($report.gamePlatformFiles.Count)"
+          $summary += "- XboxAuthManager type available: $brokerAvailable"
+          $summary += '- Xbox app launched: no'
+          $summary += '- Xbox credentials transferred: no'
+          $summary += '- Save transferred: no'
+          $summary += '- Xbox storage endpoint called: no'
+          $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
           if ($null -eq $winget) {
             Write-Error 'WinGet is unavailable on this Windows runner image.'
             exit 1
           }
-          if ($searchExit -ne 0) {
-            Write-Error "Microsoft Store search failed with exit code $searchExit."
-            exit 1
-          }
-          if ($installExit -ne 0) {
-            Write-Error "Gaming Services installation failed with exit code $installExit."
+          $failures = @($results | Where-Object { $_.searchExitCode -ne 0 -or $_.installExitCode -ne 0 })
+          if ($failures.Count -gt 0) {
+            Write-Error "$($failures.Count) Microsoft Store package install attempt(s) failed. See the report above."
             exit 1
           }
